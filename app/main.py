@@ -1503,12 +1503,35 @@ async def process_youtube_websub_video(channel_id: str, video_id: str):
                     "video_url": video_url
                 }
                 
+                headers = {
+                    "ngrok-skip-browser-warning": "true",
+                    "User-Agent": "ManagementChannel/1.0",
+                    "Content-Type": "application/json"
+                }
+                
                 try:
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        response = await client.post(api_url, json=payload)
-                        logger.info(f"API ngrok callback response: status={response.status_code}, body={response.text[:200]}")
+                    async with httpx.AsyncClient(timeout=15.0) as client:
+                        response = await client.post(api_url, json=payload, headers=headers)
+                        if response.status_code >= 400:
+                            logger.error(
+                                f"❌ Gọi API ngrok ngoài THẤT BẠI: {api_url} | "
+                                f"HTTP Status: {response.status_code} | "
+                                f"Nội dung phản hồi: {response.text[:500]}"
+                            )
+                        else:
+                            logger.info(
+                                f"✅ Gọi API ngrok ngoài THÀNH CÔNG: {api_url} | "
+                                f"HTTP Status: {response.status_code} | "
+                                f"Nội dung phản hồi: {response.text[:200]}"
+                            )
+                except httpx.ConnectTimeout:
+                    logger.error(f"❌ Lỗi kết nối API ngrok ngoài {api_url}: Hết thời gian kết nối (Connect Timeout > 15s). Ngrok URL không phản hồi.")
+                except httpx.ReadTimeout:
+                    logger.error(f"❌ Lỗi đọc phản hồi API ngrok ngoài {api_url}: Hết thời gian chờ server phản hồi (Read Timeout > 15s). Server ngrok đã nhận request nhưng xử lý quá lâu.")
+                except httpx.ConnectError as err:
+                    logger.error(f"❌ Lỗi kết nối API ngrok ngoài {api_url}: Không thể kết nối tới ngrok (Connection Refused / DNS Error / Ngrok Offline). Chi tiết: {err}")
                 except Exception as ex:
-                    logger.error(f"Lỗi khi gọi API ngrok ngoài {api_url}: {ex}")
+                    logger.error(f"❌ Lỗi không xác định khi gọi API ngrok ngoài {api_url}: [{type(ex).__name__}] {ex}", exc_info=True)
         else:
             logger.warning(f"No YouTube channel entry found in DB with channel_id={channel_id}")
 
@@ -1958,7 +1981,12 @@ async def youtube_pubsub_callback(
             else:
                 logger.warning("WebSub XML entry missing videoId or channelId")
         else:
-            logger.warning("WebSub XML missing entry tag")
+            deleted_entry = root.find("{http://purl.org/atompub/tombstones/1.0}deleted-entry")
+            if deleted_entry is not None:
+                logger.info("ℹ️ YouTube gửi thông báo WebSub cho video bị xóa (deleted-entry), hệ thống bỏ qua.")
+            else:
+                child_tags = [child.tag.split("}")[-1] for child in root]
+                logger.warning(f"ℹ️ YouTube WebSub XML không có thẻ <entry> (thẻ gốc: {root.tag.split('}')[-1]}, các thẻ con: {child_tags}). Có thể là gói ping hoặc header check.")
 
     except Exception as e:
         logger.exception("Error processing YouTube WebSub XML notification payload")
