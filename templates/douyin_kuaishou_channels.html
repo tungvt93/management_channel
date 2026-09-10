@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Douyin & Kuaishou Channel Management - Channel Manager</title>
+    <link rel="stylesheet" href="/static/style.css?v=3.1">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Channel Manager</h1>
+            <div class="header-actions">
+                <a href="/logout">Đăng xuất</a>
+            </div>
+        </header>
+
+        <nav>
+            <a href="/" class="{% if active_menu == 'dashboard' %}active{% endif %}">Scraping Manager</a>
+            <a href="/tiktok-profiles" class="{% if active_menu == 'tiktok' %}active{% endif %}">TikTok Channels</a>
+            <a href="/youtube-channels" class="{% if active_menu == 'youtube' %}active{% endif %}">YouTube Channels</a>
+            <a href="/douyin-kuaishou-channels" class="{% if active_menu == 'douyin_kuaishou' %}active{% endif %}">Douyin & Kuaishou</a>
+        </nav>
+
+        <div class="grid" style="grid-template-columns: 1fr;">
+            <section class="card">
+                <div class="section-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem; margin-bottom:1.5rem;">
+                    <h2 style="margin:0;">Danh Sách Kênh Douyin & Kuaishou</h2>
+                    <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+                        <input
+                            id="search-input"
+                            type="text"
+                            value="{{ search or '' }}"
+                            placeholder="Tìm kiếm link kênh, ghi chú..."
+                            onkeydown="onSearchKeydown(event)"
+                            style="min-width: 240px; background: rgba(30,41,59,0.35); color: white; border: 1px solid var(--border); padding: 0.5rem 0.65rem; border-radius: 0.5rem;"
+                        />
+                        
+                        <select
+                            id="platform-filter-select"
+                            onchange="onFilterChange()"
+                            style="background: rgba(30,41,59,0.5); color: white; border: 1px solid var(--border); padding: 0.5rem; border-radius: 0.5rem;"
+                        >
+                            <option value="all" {% if selected_platform == 'all' or not selected_platform %}selected{% endif %}>Tất cả nền tảng</option>
+                            <option value="douyin" {% if selected_platform == 'douyin' %}selected{% endif %}>Douyin</option>
+                            <option value="kuaishou" {% if selected_platform == 'kuaishou' %}selected{% endif %}>Kuaishou</option>
+                        </select>
+
+                        <select
+                            id="sort-select"
+                            onchange="onFilterChange()"
+                            style="background: rgba(30,41,59,0.5); color: white; border: 1px solid var(--border); padding: 0.5rem; border-radius: 0.5rem;"
+                        >
+                            <option value="created_desc" {% if sort == 'created_desc' or not sort %}selected{% endif %}>Mới nhất</option>
+                            <option value="created_asc" {% if sort == 'created_asc' %}selected{% endif %}>Cũ nhất</option>
+                        </select>
+
+                        <button type="button" class="btn-secondary" onclick="runSearch()" style="padding: 0.5rem 0.9rem;">Tìm kiếm</button>
+                        <button type="button" onclick="openAddModal()" style="padding: 0.55rem 1.2rem; font-size: 0.85rem;">Thêm kênh mới</button>
+                        <div class="stats">Total: {{ total_count }}</div>
+                    </div>
+                </div>
+
+                <div class="data-table-container">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th style="width: 120px;">Nền tảng</th>
+                                <th style="min-width: 250px;">Link Kênh</th>
+                                <th>ID Video Mới Nhất</th>
+                                <th style="max-width: 240px;">Ghi chú</th>
+                                <th>Added At</th>
+                                <th style="text-align: right;">Thao tác</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for channel in channels %}
+                            <tr>
+                                <td>
+                                    {% if channel.platform.value == 'douyin' or channel.platform == 'douyin' %}
+                                        <span class="badge badge-douyin">Douyin</span>
+                                    {% else %}
+                                        <span class="badge badge-kuaishou">Kuaishou</span>
+                                    {% endif %}
+                                </td>
+                                <td style="max-width: 320px;">
+                                    <a href="{{ channel.url }}" target="_blank" class="item-url" style="display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="{{ channel.url }}">{{ channel.url }}</a>
+                                </td>
+                                <td>
+                                    {% if channel.latest_video_id %}
+                                        <code style="background: rgba(99, 102, 241, 0.12); color: #818cf8; padding: 0.25rem 0.6rem; border-radius: 0.35rem; font-size: 0.85rem; font-family: monospace;">{{ channel.latest_video_id }}</code>
+                                    {% else %}
+                                        <span class="text-muted" style="font-size:0.85rem;">—</span>
+                                    {% endif %}
+                                </td>
+                                <td class="note-cell" style="max-width: 240px;">
+                                    {% if channel.note %}
+                                        <span class="note-preview" title="{{ channel.note }}">{{ channel.note }}</span>
+                                    {% else %}
+                                        <span class="text-muted" style="font-size:0.85rem;">—</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <span class="text-muted" style="font-size: 0.8rem;">{{ channel.created_at.strftime('%Y-%m-%d') if channel.created_at else '-' }}</span>
+                                </td>
+                                <td style="text-align: right;">
+                                    <div style="display:flex; justify-content:flex-end; gap:0.5rem; flex-wrap:nowrap;">
+                                        <button
+                                            type="button"
+                                            class="btn-secondary"
+                                            data-id="{{ channel.id }}"
+                                            data-url="{{ channel.url }}"
+                                            data-platform="{{ channel.platform.value if channel.platform.value else channel.platform }}"
+                                            data-latest-video-id="{{ channel.latest_video_id or '' }}"
+                                            data-note="{{ channel.note or '' }}"
+                                            onclick="openEditModal(this)"
+                                        >Edit</button>
+                                        <form action="/api/douyin-kuaishou-channels/{{ channel.id }}/delete" method="POST" style="display:inline;" onsubmit="return confirm('Xác nhận xoá kênh này?')">
+                                            <button type="submit" class="btn-danger">Delete</button>
+                                        </form>
+                                    </div>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                            {% if not channels %}
+                            <tr>
+                                <td colspan="6" style="text-align: center; padding: 4rem; color: var(--text-muted);">
+                                    <div style="font-size: 3rem; margin-bottom: 1rem;">📂</div>
+                                    Chưa có kênh Douyin / Kuaishou nào trong danh sách.
+                                </td>
+                            </tr>
+                            {% endif %}
+                        </tbody>
+                    </table>
+                </div>
+
+                {% if total_pages > 1 %}
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; margin-top: 1rem; flex-wrap:wrap;">
+                    <div class="text-muted" style="font-size:0.85rem;">
+                        Trang <b>{{ current_page }}</b> / <b>{{ total_pages }}</b>
+                        · Hiển thị <b>{{ channels|length }}</b> / <b>{{ total_count }}</b>
+                    </div>
+                    <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+                        {% if current_page > 1 %}
+                            <a class="btn-secondary" style="text-decoration:none;" href="/douyin-kuaishou-channels?search={{ search or '' }}&platform={{ selected_platform or '' }}&sort={{ sort or '' }}&page={{ current_page - 1 }}">← Prev</a>
+                        {% else %}
+                            <span class="btn-secondary" style="opacity:0.5; pointer-events:none;">← Prev</span>
+                        {% endif %}
+
+                        {% if current_page < total_pages %}
+                            <a class="btn-secondary" style="text-decoration:none;" href="/douyin-kuaishou-channels?search={{ search or '' }}&platform={{ selected_platform or '' }}&sort={{ sort or '' }}&page={{ current_page + 1 }}">Next →</a>
+                        {% else %}
+                            <span class="btn-secondary" style="opacity:0.5; pointer-events:none;">Next →</span>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endif %}
+            </section>
+        </div>
+    </div>
+
+    <!-- Add Modal -->
+    <div id="add-modal" class="modal-overlay" style="display:none;" onclick="closeAddModal(event)">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="add-modal-title" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 id="add-modal-title" style="margin:0;">Thêm kênh Douyin / Kuaishou</h3>
+                <button type="button" class="btn-secondary" onclick="closeAddModal()">Close</button>
+            </div>
+            <form action="/api/douyin-kuaishou-channels" method="POST" class="form-group" style="margin-top: 1.5rem; display: flex; flex-direction: column; gap: 1rem;">
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="add-url" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">Link Kênh (Douyin / Kuaishou)</label>
+                    <input type="text" id="add-url" name="url" placeholder="https://www.douyin.com/user/... hoặc https://v.kuaishou.com/..." required style="width:100%; box-sizing:border-box;">
+                </div>
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="add-platform" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">Nền tảng</label>
+                    <select id="add-platform" name="platform" style="background: rgba(15, 23, 42, 0.6); color: white; border: 1px solid #334155; padding: 0.8rem 1.2rem; border-radius: 0.75rem; width:100%;">
+                        <option value="auto">Tự động nhận diện từ link</option>
+                        <option value="douyin">Douyin</option>
+                        <option value="kuaishou">Kuaishou</option>
+                    </select>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="add-latest-video-id" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">ID Video Mới Nhất (Tùy chọn)</label>
+                    <input type="text" id="add-latest-video-id" name="latest_video_id" placeholder="Nhập ID video mới nhất nếu có..." style="width:100%; box-sizing:border-box;">
+                </div>
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="add-note" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">Ghi chú (Tùy chọn)</label>
+                    <input type="text" id="add-note" name="note" placeholder="Nhập ghi chú kênh..." style="width:100%; box-sizing:border-box;">
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:0.75rem; margin-top:0.5rem;">
+                    <button type="button" class="btn-secondary" onclick="closeAddModal()">Cancel</button>
+                    <button type="submit">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Edit Modal -->
+    <div id="edit-modal" class="modal-overlay" style="display:none;" onclick="closeEditModal(event)">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 id="edit-modal-title" style="margin:0;">Chỉnh sửa kênh Douyin / Kuaishou</h3>
+                <button type="button" class="btn-secondary" onclick="closeEditModal()">Close</button>
+            </div>
+            <form id="edit-form" method="POST" class="form-group" style="margin-top: 1.5rem; display: flex; flex-direction: column; gap: 1rem;">
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="edit-url" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">Link Kênh</label>
+                    <input type="text" id="edit-url" name="url" placeholder="https://..." required style="width:100%; box-sizing:border-box;">
+                </div>
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="edit-platform" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">Nền tảng</label>
+                    <select id="edit-platform" name="platform" style="background: rgba(15, 23, 42, 0.6); color: white; border: 1px solid #334155; padding: 0.8rem 1.2rem; border-radius: 0.75rem; width:100%;">
+                        <option value="douyin">Douyin</option>
+                        <option value="kuaishou">Kuaishou</option>
+                    </select>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="edit-latest-video-id" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">ID Video Mới Nhất</label>
+                    <input type="text" id="edit-latest-video-id" name="latest_video_id" placeholder="Nhập ID video mới nhất..." style="width:100%; box-sizing:border-box;">
+                </div>
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="edit-note" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">Ghi chú</label>
+                    <input type="text" id="edit-note" name="note" placeholder="Ghi chú..." style="width:100%; box-sizing:border-box;">
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:0.75rem; margin-top:0.5rem;">
+                    <button type="button" class="btn-secondary" onclick="closeEditModal()">Cancel</button>
+                    <button type="submit">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        function runSearch() {
+            const val = (document.getElementById('search-input')?.value || '').trim();
+            const platform = (document.getElementById('platform-filter-select')?.value || 'all');
+            const sort = (document.getElementById('sort-select')?.value || 'created_desc');
+            const url = new URL(window.location);
+            
+            if (val) {
+                url.searchParams.set('search', val);
+            } else {
+                url.searchParams.delete('search');
+            }
+            if (platform && platform !== 'all') {
+                url.searchParams.set('platform', platform);
+            } else {
+                url.searchParams.delete('platform');
+            }
+            if (sort && sort !== 'created_desc') {
+                url.searchParams.set('sort', sort);
+            } else {
+                url.searchParams.delete('sort');
+            }
+            url.searchParams.set('page', 1);
+            window.location.href = url.toString();
+        }
+
+        function onSearchKeydown(e) {
+            if (e.key !== 'Enter') return;
+            runSearch();
+        }
+
+        function onFilterChange() {
+            runSearch();
+        }
+
+        // Add Modal
+        function openAddModal() {
+            const modal = document.getElementById('add-modal');
+            const urlInput = document.getElementById('add-url');
+            const platformInput = document.getElementById('add-platform');
+            const latestVideoInput = document.getElementById('add-latest-video-id');
+            const noteInput = document.getElementById('add-note');
+            
+            urlInput.value = '';
+            platformInput.value = 'auto';
+            latestVideoInput.value = '';
+            noteInput.value = '';
+            
+            modal.style.display = 'flex';
+            setTimeout(() => urlInput.focus(), 0);
+        }
+
+        function closeAddModal(e) {
+            if (e && e.target && e.target.id !== 'add-modal') return;
+            const modal = document.getElementById('add-modal');
+            modal.style.display = 'none';
+        }
+
+        // Edit Modal
+        function openEditModal(btn) {
+            const id = btn.dataset.id;
+            const url = btn.dataset.url || '';
+            const platform = btn.dataset.platform || 'douyin';
+            const latestVideoId = btn.dataset.latestVideoId || '';
+            const note = btn.dataset.note || '';
+
+            const modal = document.getElementById('edit-modal');
+            const form = document.getElementById('edit-form');
+            const urlInput = document.getElementById('edit-url');
+            const platformInput = document.getElementById('edit-platform');
+            const latestVideoInput = document.getElementById('edit-latest-video-id');
+            const noteInput = document.getElementById('edit-note');
+
+            form.action = `/api/douyin-kuaishou-channels/${id}/update`;
+            urlInput.value = url;
+            platformInput.value = platform;
+            latestVideoInput.value = latestVideoId;
+            noteInput.value = note;
+
+            modal.style.display = 'flex';
+            setTimeout(() => urlInput.focus(), 0);
+        }
+
+        function closeEditModal(e) {
+            if (e && e.target && e.target.id !== 'edit-modal') return;
+            const modal = document.getElementById('edit-modal');
+            modal.style.display = 'none';
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                closeAddModal();
+                closeEditModal();
+            }
+        });
+    </script>
+</body>
+</html>

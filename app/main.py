@@ -37,6 +37,8 @@ from .models import (
     TikTokSyncScheduleSetting,
     TIKTOK_PROFILE_UPLOAD_STATUSES,
     YoutubeChannel,
+    DouyinKuaishouChannel,
+    DouyinKuaishouPlatform,
 )
 from .scraper import (
     get_tiktok_followers_count,
@@ -122,6 +124,35 @@ class VideoResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class DouyinKuaishouUpdateSchema(BaseModel):
+    id: Optional[int] = None
+    url: Optional[str] = None
+    platform: Optional[str] = None
+    latest_video_id: Optional[str] = None
+    note: Optional[str] = None
+
+
+class DouyinKuaishouCreateSchema(BaseModel):
+    url: str
+    platform: Optional[str] = "auto"
+    latest_video_id: Optional[str] = None
+    note: Optional[str] = None
+
+
+class DouyinKuaishouChannelSchema(BaseModel):
+    id: int
+    url: str
+    platform: str
+    latest_video_id: Optional[str] = None
+    note: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
 
 @app.on_event("startup")
 async def startup():
@@ -1994,6 +2025,411 @@ async def youtube_pubsub_callback(
     from fastapi.responses import Response
     return Response(status_code=204)
 
+
+# ==============================================================================
+# Douyin & Kuaishou Channels Management
+# ==============================================================================
+
+def detect_douyin_kuaishou_platform(url: str, platform_input: Optional[str] = None) -> DouyinKuaishouPlatform:
+    p_lower = (platform_input or "").strip().lower()
+    if p_lower in ("douyin", "kuaishou"):
+        return DouyinKuaishouPlatform(p_lower)
+    url_lower = (url or "").strip().lower()
+    if "kuaishou" in url_lower or "kwai" in url_lower:
+        return DouyinKuaishouPlatform.KUAISHOU
+    return DouyinKuaishouPlatform.DOUYIN
+
+
+@app.get("/douyin-kuaishou-channels")
+@app.get("/douyin-kuaishou")
+async def douyin_kuaishou_channels_page(
+    request: Request,
+    search: Optional[str] = None,
+    platform: Optional[str] = None,
+    sort: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 50,
+    db: AsyncSession = Depends(get_db),
+):
+    if not request.session.get("user_id"):
+        return RedirectResponse("/login", status_code=302)
+
+    page = int(page or 1)
+    if page < 1:
+        page = 1
+    page_size = int(page_size or 50)
+    page_size = max(5, min(200, page_size))
+
+    sort_key = (sort or "").strip().lower()
+    if sort_key == "created_asc":
+        base_stmt = select(DouyinKuaishouChannel).order_by(DouyinKuaishouChannel.created_at.asc())
+    else:
+        sort_key = "created_desc"
+        base_stmt = select(DouyinKuaishouChannel).order_by(DouyinKuaishouChannel.created_at.desc())
+
+    selected_platform = (platform or "").strip().lower()
+    if selected_platform in ("douyin", "kuaishou"):
+        base_stmt = base_stmt.where(DouyinKuaishouChannel.platform == DouyinKuaishouPlatform(selected_platform))
+    else:
+        selected_platform = "all"
+
+    search_term = (search or "").strip()
+    if search_term:
+        base_stmt = base_stmt.where(
+            (DouyinKuaishouChannel.url.ilike(f"%{search_term}%")) |
+            (DouyinKuaishouChannel.note.ilike(f"%{search_term}%")) |
+            (DouyinKuaishouChannel.latest_video_id.ilike(f"%{search_term}%"))
+        )
+
+    total_count_stmt = select(func.count()).select_from(DouyinKuaishouChannel)
+    if selected_platform in ("douyin", "kuaishou"):
+        total_count_stmt = total_count_stmt.where(DouyinKuaishouChannel.platform == DouyinKuaishouPlatform(selected_platform))
+    if search_term:
+        total_count_stmt = total_count_stmt.where(
+            (DouyinKuaishouChannel.url.ilike(f"%{search_term}%")) |
+            (DouyinKuaishouChannel.note.ilike(f"%{search_term}%")) |
+            (DouyinKuaishouChannel.latest_video_id.ilike(f"%{search_term}%"))
+        )
+
+    total_count_res = await db.execute(total_count_stmt)
+    total_count = int(total_count_res.scalar() or 0)
+    total_pages = max(1, (total_count + page_size - 1) // page_size)
+    if page > total_pages:
+        page = total_pages
+    offset = (page - 1) * page_size
+
+    stmt = base_stmt.limit(page_size).offset(offset)
+    result = await db.execute(stmt)
+    channels = result.scalars().all()
+
+    return templates.TemplateResponse(
+        request=request,
+        name="douyin_kuaishou_channels.html",
+        context={
+            "channels": channels,
+            "current_page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "total_count": total_count,
+            "search": search_term,
+            "selected_platform": selected_platform,
+            "sort": sort_key,
+            "active_menu": "douyin_kuaishou",
+        }
+    )
+
+
+@app.get("/api/douyin-kuaishou-channels")
+@app.get("/api/douyin-kuaishou/channels")
+async def get_douyin_kuaishou_channels_list_api(
+    platform: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = 100,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(require_login_api),
+):
+    stmt = select(DouyinKuaishouChannel)
+    p_lower = (platform or "").strip().lower()
+    if p_lower in ("douyin", "kuaishou"):
+        stmt = stmt.where(DouyinKuaishouChannel.platform == DouyinKuaishouPlatform(p_lower))
+
+    search_term = (search or "").strip()
+    if search_term:
+        stmt = stmt.where(
+            (DouyinKuaishouChannel.url.ilike(f"%{search_term}%")) |
+            (DouyinKuaishouChannel.note.ilike(f"%{search_term}%")) |
+            (DouyinKuaishouChannel.latest_video_id.ilike(f"%{search_term}%"))
+        )
+
+    count_stmt = select(func.count()).select_from(stmt.subquery())
+    total_res = await db.execute(count_stmt)
+    total = int(total_res.scalar() or 0)
+
+    stmt = stmt.order_by(DouyinKuaishouChannel.created_at.desc()).limit(max(1, min(500, limit))).offset(max(0, offset))
+    result = await db.execute(stmt)
+    channels = result.scalars().all()
+
+    links = [ch.url for ch in channels]
+    channels_data = [
+        {
+            "id": ch.id,
+            "url": ch.url,
+            "platform": ch.platform.value if hasattr(ch.platform, "value") else str(ch.platform),
+            "latest_video_id": ch.latest_video_id,
+            "note": ch.note,
+            "created_at": ch.created_at.isoformat() if ch.created_at else None,
+            "updated_at": ch.updated_at.isoformat() if ch.updated_at else None,
+        }
+        for ch in channels
+    ]
+
+    return {
+        "ok": True,
+        "total": total,
+        "platform": p_lower if p_lower in ("douyin", "kuaishou") else "all",
+        "links": links,
+        "channels": channels_data,
+    }
+
+
+@app.post("/api/douyin-kuaishou-channels")
+@app.post("/api/douyin-kuaishou-channels/add")
+async def add_douyin_kuaishou_channel(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(require_login_api),
+):
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        body = await request.json()
+        url = (body.get("url") or "").strip()
+        platform_input = body.get("platform")
+        latest_video_id = (body.get("latest_video_id") or "").strip() or None
+        note = (body.get("note") or "").strip() or None
+    else:
+        form = await request.form()
+        url = (form.get("url") or "").strip()
+        platform_input = form.get("platform")
+        latest_video_id = (form.get("latest_video_id") or "").strip() or None
+        note = (form.get("note") or "").strip() or None
+
+    if not url:
+        raise HTTPException(status_code=400, detail="URL kênh là bắt buộc")
+
+    stmt = select(DouyinKuaishouChannel).where(DouyinKuaishouChannel.url == url)
+    res = await db.execute(stmt)
+    if res.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Kênh này đã tồn tại trong hệ thống")
+
+    platform_enum = detect_douyin_kuaishou_platform(url, platform_input)
+    channel = DouyinKuaishouChannel(
+        url=url,
+        platform=platform_enum,
+        latest_video_id=latest_video_id,
+        note=note,
+    )
+    db.add(channel)
+    await db.commit()
+    await db.refresh(channel)
+
+    if "application/json" in content_type or request.headers.get("accept") == "application/json":
+        return {
+            "ok": True,
+            "message": "Thêm kênh mới thành công",
+            "channel": {
+                "id": channel.id,
+                "url": channel.url,
+                "platform": channel.platform.value if hasattr(channel.platform, "value") else str(channel.platform),
+                "latest_video_id": channel.latest_video_id,
+                "note": channel.note,
+                "created_at": channel.created_at.isoformat() if channel.created_at else None,
+            }
+        }
+
+    return RedirectResponse("/douyin-kuaishou-channels", status_code=303)
+
+
+@app.post("/api/douyin-kuaishou-channels/{channel_id}/update")
+async def update_douyin_kuaishou_channel_form(
+    channel_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(require_login_api),
+):
+    stmt = select(DouyinKuaishouChannel).where(DouyinKuaishouChannel.id == channel_id)
+    res = await db.execute(stmt)
+    channel = res.scalar_one_or_none()
+    if not channel:
+        raise HTTPException(status_code=404, detail="Không tìm thấy kênh")
+
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        body = await request.json()
+        url = body.get("url")
+        platform = body.get("platform")
+        latest_video_id = body.get("latest_video_id")
+        note = body.get("note")
+    else:
+        form = await request.form()
+        url = form.get("url")
+        platform = form.get("platform")
+        latest_video_id = form.get("latest_video_id")
+        note = form.get("note")
+
+    if url is not None:
+        url = str(url).strip()
+        if not url:
+            raise HTTPException(status_code=400, detail="Link kênh không được để trống")
+        if channel.url != url:
+            exists = await db.execute(
+                select(DouyinKuaishouChannel.id).where(DouyinKuaishouChannel.url == url).where(DouyinKuaishouChannel.id != channel_id)
+            )
+            if exists.scalar_one_or_none():
+                raise HTTPException(status_code=400, detail="Kênh với URL này đã tồn tại")
+            channel.url = url
+
+    if platform is not None:
+        channel.platform = detect_douyin_kuaishou_platform(channel.url, platform)
+
+    if latest_video_id is not None:
+        channel.latest_video_id = str(latest_video_id).strip() or None
+
+    if note is not None:
+        channel.note = str(note).strip() or None
+
+    channel.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(channel)
+
+    if "application/json" in content_type or request.headers.get("accept") == "application/json":
+        return {
+            "ok": True,
+            "message": "Cập nhật thông tin bản ghi thành công",
+            "channel": {
+                "id": channel.id,
+                "url": channel.url,
+                "platform": channel.platform.value if hasattr(channel.platform, "value") else str(channel.platform),
+                "latest_video_id": channel.latest_video_id,
+                "note": channel.note,
+                "updated_at": channel.updated_at.isoformat() if channel.updated_at else None,
+            }
+        }
+
+    return RedirectResponse("/douyin-kuaishou-channels", status_code=303)
+
+
+@app.put("/api/douyin-kuaishou-channels/{channel_id}")
+@app.patch("/api/douyin-kuaishou-channels/{channel_id}")
+async def update_douyin_kuaishou_channel_json(
+    channel_id: int,
+    payload: DouyinKuaishouUpdateSchema,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(require_login_api),
+):
+    stmt = select(DouyinKuaishouChannel).where(DouyinKuaishouChannel.id == channel_id)
+    res = await db.execute(stmt)
+    channel = res.scalar_one_or_none()
+    if not channel:
+        raise HTTPException(status_code=404, detail="Không tìm thấy kênh Douyin/Kuaishou")
+
+    if payload.url is not None:
+        cleaned_url = payload.url.strip()
+        if not cleaned_url:
+            raise HTTPException(status_code=400, detail="URL không được để trống")
+        if channel.url != cleaned_url:
+            exists = await db.execute(
+                select(DouyinKuaishouChannel.id).where(DouyinKuaishouChannel.url == cleaned_url).where(DouyinKuaishouChannel.id != channel_id)
+            )
+            if exists.scalar_one_or_none():
+                raise HTTPException(status_code=400, detail="Kênh với URL này đã tồn tại")
+            channel.url = cleaned_url
+
+    if payload.platform is not None:
+        channel.platform = detect_douyin_kuaishou_platform(channel.url, payload.platform)
+
+    if payload.latest_video_id is not None:
+        channel.latest_video_id = payload.latest_video_id.strip() or None
+
+    if payload.note is not None:
+        channel.note = payload.note.strip() or None
+
+    channel.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(channel)
+
+    return {
+        "ok": True,
+        "message": "Cập nhật bản ghi thành công",
+        "channel": {
+            "id": channel.id,
+            "url": channel.url,
+            "platform": channel.platform.value if hasattr(channel.platform, "value") else str(channel.platform),
+            "latest_video_id": channel.latest_video_id,
+            "note": channel.note,
+            "updated_at": channel.updated_at.isoformat() if channel.updated_at else None,
+        }
+    }
+
+
+@app.post("/api/douyin-kuaishou-channels/update")
+async def update_douyin_kuaishou_channel_by_body(
+    payload: DouyinKuaishouUpdateSchema,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(require_login_api),
+):
+    if not payload.id and not payload.url:
+        raise HTTPException(status_code=400, detail="Cần cung cấp id hoặc url của kênh để cập nhật")
+
+    if payload.id:
+        stmt = select(DouyinKuaishouChannel).where(DouyinKuaishouChannel.id == payload.id)
+    else:
+        stmt = select(DouyinKuaishouChannel).where(DouyinKuaishouChannel.url == payload.url.strip())
+
+    res = await db.execute(stmt)
+    channel = res.scalar_one_or_none()
+    if not channel:
+        raise HTTPException(status_code=404, detail="Không tìm thấy kênh Douyin/Kuaishou tương ứng")
+
+    if payload.url is not None:
+        cleaned_url = payload.url.strip()
+        if cleaned_url and channel.url != cleaned_url:
+            exists = await db.execute(
+                select(DouyinKuaishouChannel.id).where(DouyinKuaishouChannel.url == cleaned_url).where(DouyinKuaishouChannel.id != channel.id)
+            )
+            if exists.scalar_one_or_none():
+                raise HTTPException(status_code=400, detail="Kênh với URL này đã tồn tại")
+            channel.url = cleaned_url
+
+    if payload.platform is not None:
+        channel.platform = detect_douyin_kuaishou_platform(channel.url, payload.platform)
+
+    if payload.latest_video_id is not None:
+        channel.latest_video_id = payload.latest_video_id.strip() or None
+
+    if payload.note is not None:
+        channel.note = payload.note.strip() or None
+
+    channel.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(channel)
+
+    return {
+        "ok": True,
+        "message": "Cập nhật bản ghi thành công",
+        "channel": {
+            "id": channel.id,
+            "url": channel.url,
+            "platform": channel.platform.value if hasattr(channel.platform, "value") else str(channel.platform),
+            "latest_video_id": channel.latest_video_id,
+            "note": channel.note,
+            "updated_at": channel.updated_at.isoformat() if channel.updated_at else None,
+        }
+    }
+
+
+@app.post("/api/douyin-kuaishou-channels/{channel_id}/delete")
+@app.delete("/api/douyin-kuaishou-channels/{channel_id}")
+async def delete_douyin_kuaishou_channel(
+    channel_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(require_login_api),
+):
+    stmt = select(DouyinKuaishouChannel).where(DouyinKuaishouChannel.id == channel_id)
+    res = await db.execute(stmt)
+    channel = res.scalar_one_or_none()
+    if channel:
+        await db.delete(channel)
+        await db.commit()
+
+    if request.method == "DELETE" or "application/json" in request.headers.get("accept", ""):
+        return {"ok": True, "message": "Đã xoá kênh thành công"}
+
+    return RedirectResponse("/douyin-kuaishou-channels", status_code=303)
+
+
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
+
 
