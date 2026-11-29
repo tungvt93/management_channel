@@ -60,6 +60,7 @@
                             <option value="created_asc" {% if sort == 'created_asc' %}selected{% endif %}>Cũ nhất</option>
                         </select>
 
+                        <button type="button" class="btn-secondary" onclick="openImportModal()" style="padding: 0.55rem 1.2rem; font-size: 0.85rem;">Import CSV</button>
                         <button type="button" onclick="openAddModal()" style="padding: 0.55rem 1.2rem; font-size: 0.85rem;">Thêm kênh mới</button>
                         <div class="stats">Total: {{ total_count }}</div>
                     </div>
@@ -243,6 +244,27 @@
         </div>
     </div>
 
+    <!-- Import CSV Modal -->
+    <div id="import-modal" class="modal-overlay" style="display:none;" onclick="closeImportModal(event)">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="import-modal-title" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 id="import-modal-title" style="margin:0;">Import kênh YouTube từ CSV</h3>
+                <button type="button" class="btn-secondary" onclick="closeImportModal()">Close</button>
+            </div>
+            <div style="margin-top: 1.5rem; display: flex; flex-direction: column; gap: 1rem;">
+                <div style="display:flex; flex-direction:column; gap:0.4rem;">
+                    <label for="import-csv-file" style="font-weight:600; color:var(--text-muted); font-size:0.9rem;">Chọn file CSV</label>
+                    <input type="file" id="import-csv-file" accept=".csv,text/csv">
+                    <span class="text-muted" style="font-size:0.8rem; margin-left:0;">Định dạng: cột 1 = link kênh YouTube, cột 2 = link ngrok (có thể để trống). Dòng tiêu đề (url, link...) sẽ được bỏ qua.</span>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:0.75rem; margin-top:0.5rem;">
+                    <button type="button" class="btn-secondary" onclick="closeImportModal()">Cancel</button>
+                    <button type="button" id="import-submit-btn" onclick="submitImportCSV()">Import</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script>
         function runSearch() {
             const val = (document.getElementById('youtube-search-input')?.value || '').trim();
@@ -319,6 +341,51 @@
             if (e && e.target && e.target.id !== 'edit-modal') return;
             const modal = document.getElementById('edit-modal');
             modal.style.display = 'none';
+        }
+
+        // Import CSV Modal
+        function openImportModal() {
+            document.getElementById('import-csv-file').value = '';
+            document.getElementById('import-modal').style.display = 'flex';
+        }
+
+        function closeImportModal(e) {
+            if (e && e.target && e.target.id !== 'import-modal') return;
+            document.getElementById('import-modal').style.display = 'none';
+        }
+
+        async function submitImportCSV() {
+            const fileInput = document.getElementById('import-csv-file');
+            if (!fileInput.files.length) {
+                alert('Vui lòng chọn file CSV');
+                return;
+            }
+
+            const btn = document.getElementById('import-submit-btn');
+            const originalText = btn.textContent;
+            const formData = new FormData();
+            formData.append('file', fileInput.files[0]);
+
+            btn.disabled = true;
+            btn.textContent = 'Đang import...';
+            try {
+                const response = await fetch('/api/youtube-channels/import', {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await response.json().catch(() => ({}));
+                if (response.ok) {
+                    alert(data.message);
+                    location.reload();
+                } else {
+                    alert('Lỗi: ' + (data.detail || 'Không thể import CSV'));
+                }
+            } catch (err) {
+                alert('Lỗi kết nối khi import CSV');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
         }
 
         // Checkboxes & Bulk Actions
@@ -407,6 +474,7 @@
             if (e.key === 'Escape') {
                 closeAddModal();
                 closeEditModal();
+                closeImportModal();
             }
         });
     </script>
