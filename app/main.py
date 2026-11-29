@@ -1893,6 +1893,106 @@ async def bulk_update_youtube_channels_ngrok(
     return {"ok": True, "updated_count": len(req.ids)}
 
 
+_YT_CSV_HEADER_VALUES = {
+    "url", "link", "link kênh", "link kenh", "channel_url", "channel url",
+    "link kênh youtube", "link kenh youtube", "youtube channel url",
+}
+
+
+@app.post(
+    "/api/youtube-channels/import",
+    dependencies=[Depends(require_login_api)],
+)
+async def import_youtube_channels_csv(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Import CSV kênh YouTube: cột 1 = link kênh (bắt buộc), cột 2 = link ngrok (tùy chọn).
+    Dòng tiêu đề được bỏ qua; kênh đã có trong DB hoặc trùng trong file sẽ bị bỏ qua.
+    """
+    raw = await file.read()
+    try:
+        decoded = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        decoded = raw.decode("utf-8", errors="replace")
+
+    # Hỗ trợ cả dấu phẩy và dấu chấm phẩy (Excel locale tiếng Việt)
+    first_line = decoded.split("\n", 1)[0]
+    delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+    reader = csv.reader(io.StringIO(decoded), delimiter=delimiter)
+
+    parsed: dict[str, Optional[str]] = {}  # url -> ngrok_url (giữ dòng đầu tiên nếu trùng)
+    invalid_rows: list[int] = []
+    duplicate_in_file = 0
+    total_rows = 0
+
+    for line_no, row in enumerate(reader, start=1):
+        if not row or not any((cell or "").strip() for cell in row):
+            continue
+        url = (row[0] or "").strip()
+        if url.lower() in _YT_CSV_HEADER_VALUES:
+            continue
+        total_rows += 1
+        ngrok_url = (row[1] if len(row) > 1 else "").strip() or None
+
+        if not url or ("youtube.com" not in url.lower() and "youtu.be" not in url.lower()):
+            invalid_rows.append(line_no)
+            continue
+        if url in parsed:
+            duplicate_in_file += 1
+            continue
+        parsed[url] = ngrok_url
+
+    if not parsed:
+        raise HTTPException(
+            status_code=400,
+            detail="CSV không có dòng kênh YouTube hợp lệ (cột 1: link kênh, cột 2: link ngrok).",
+        )
+
+    existing_res = await db.execute(
+        select(YoutubeChannel.url).where(YoutubeChannel.url.in_(list(parsed.keys())))
+    )
+    existing_urls = set(existing_res.scalars().all())
+
+    new_channels = [
+        YoutubeChannel(url=url, ngrok_url=ngrok_url)
+        for url, ngrok_url in parsed.items()
+        if url not in existing_urls
+    ]
+    for channel in new_channels:
+        db.add(channel)
+    await db.flush()
+    created = [(channel.id, channel.url) for channel in new_channels]
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Có kênh vừa được thêm song song, vui lòng import lại.")
+
+    # Resolve channel_id (UC...) và subscribe WebSub cho từng kênh mới
+    for channel_id, channel_url in created:
+        background_tasks.add_task(youtube_subscribe_task, channel_id, channel_url)
+
+    created_count = len(created)
+    skipped_existing = len(existing_urls)
+    return {
+        "ok": True,
+        "total_rows": total_rows,
+        "created_count": created_count,
+        "skipped_existing_count": skipped_existing,
+        "skipped_duplicate_in_file_count": duplicate_in_file,
+        "invalid_count": len(invalid_rows),
+        "invalid_rows": invalid_rows[:50],
+        "message": (
+            f"Đã import {created_count} kênh. Bỏ qua: {skipped_existing} kênh đã tồn tại, "
+            f"{duplicate_in_file} dòng trùng trong file, {len(invalid_rows)} dòng không hợp lệ."
+        ),
+    }
+
+
 @app.post("/api/youtube-channels/{channel_id}/delete")
 async def delete_youtube_channel(
     channel_id: int,
