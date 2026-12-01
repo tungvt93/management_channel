@@ -61,6 +61,7 @@
                         </select>
 
                         <button type="button" class="btn-secondary" onclick="openImportModal()" style="padding: 0.55rem 1.2rem; font-size: 0.85rem;">Import CSV</button>
+                        <button type="button" class="btn-secondary" onclick="openExportModal()" style="padding: 0.55rem 1.2rem; font-size: 0.85rem;">Export CSV</button>
                         <button type="button" onclick="openAddModal()" style="padding: 0.55rem 1.2rem; font-size: 0.85rem;">Thêm kênh mới</button>
                         <div class="stats">Total: {{ total_count }}</div>
                     </div>
@@ -265,6 +266,28 @@
         </div>
     </div>
 
+    <!-- Export CSV Modal -->
+    <div id="export-modal" class="modal-overlay" style="display:none;" onclick="closeExportModal(event)">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="export-modal-title" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 id="export-modal-title" style="margin:0;">Export kênh YouTube ra CSV</h3>
+                <button type="button" class="btn-secondary" onclick="closeExportModal()">Close</button>
+            </div>
+            <div style="margin-top: 1.5rem; display: flex; flex-direction: column; gap: 1rem;">
+                <label style="display:flex; align-items:center; gap:0.6rem; font-weight:600; cursor:pointer;">
+                    <input type="checkbox" id="export-all-checkbox" onchange="onExportAllChange()" style="transform: scale(1.15); cursor: pointer;">
+                    Export tất cả kênh trong hệ thống
+                </label>
+                <span id="export-selection-info" class="text-muted" style="font-size:0.85rem; margin-left:0;"></span>
+                <span class="text-muted" style="font-size:0.8rem; margin-left:0;">File gồm 2 cột: <code>link_kenh</code>, <code>channel_id</code>. Kênh chưa lấy được channel_id sẽ để trống.</span>
+                <div style="display:flex; justify-content:flex-end; gap:0.75rem; margin-top:0.5rem;">
+                    <button type="button" class="btn-secondary" onclick="closeExportModal()">Cancel</button>
+                    <button type="button" onclick="submitExportCSV()">Export</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script>
         function runSearch() {
             const val = (document.getElementById('youtube-search-input')?.value || '').trim();
@@ -388,6 +411,55 @@
             }
         }
 
+        // Export CSV Modal
+        function getSelectedChannelIds() {
+            return Array.from(document.querySelectorAll('.channel-row-checkbox'))
+                .filter(cb => cb.checked)
+                .map(cb => cb.value);
+        }
+
+        function openExportModal() {
+            document.getElementById('export-all-checkbox').checked = false;
+            onExportAllChange();
+            document.getElementById('export-modal').style.display = 'flex';
+        }
+
+        function closeExportModal(e) {
+            if (e && e.target && e.target.id !== 'export-modal') return;
+            document.getElementById('export-modal').style.display = 'none';
+        }
+
+        function onExportAllChange() {
+            const exportAll = document.getElementById('export-all-checkbox').checked;
+            const info = document.getElementById('export-selection-info');
+            if (exportAll) {
+                info.textContent = 'Sẽ export toàn bộ kênh YouTube trong hệ thống (không phụ thuộc lựa chọn).';
+            } else {
+                const count = getSelectedChannelIds().length;
+                info.textContent = count > 0
+                    ? `Sẽ export ${count} kênh đang được chọn ở bảng.`
+                    : 'Chưa chọn kênh nào. Hãy tick các kênh trong bảng hoặc chọn "Export tất cả".';
+            }
+        }
+
+        function submitExportCSV() {
+            const exportAll = document.getElementById('export-all-checkbox').checked;
+            let params;
+            if (exportAll) {
+                params = new URLSearchParams({ scope: 'all' });
+            } else {
+                const selectedIds = getSelectedChannelIds();
+                if (selectedIds.length === 0) {
+                    alert('Vui lòng chọn ít nhất 1 kênh hoặc tick "Export tất cả"');
+                    return;
+                }
+                params = new URLSearchParams({ scope: 'selected', ids: selectedIds.join(',') });
+            }
+            // Response là file đính kèm (attachment) nên trang hiện tại không bị chuyển hướng
+            window.location.href = `/api/youtube-channels/export?${params.toString()}`;
+            closeExportModal();
+        }
+
         // Checkboxes & Bulk Actions
         function toggleSelectAll(selectAllCheckbox) {
             const checkboxes = document.querySelectorAll('.channel-row-checkbox');
@@ -475,6 +547,7 @@
                 closeAddModal();
                 closeEditModal();
                 closeImportModal();
+                closeExportModal();
             }
         });
     </script>

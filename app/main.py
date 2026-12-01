@@ -9,7 +9,7 @@ import uvicorn
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request, UploadFile, File
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -1926,7 +1926,7 @@ async def bulk_update_youtube_channels_ngrok(
 
 _YT_CSV_HEADER_VALUES = {
     "url", "link", "link kênh", "link kenh", "channel_url", "channel url",
-    "link kênh youtube", "link kenh youtube", "youtube channel url",
+    "link kênh youtube", "link kenh youtube", "youtube channel url", "link_kenh",
 }
 
 
@@ -1967,6 +1967,9 @@ async def import_youtube_channels_csv(
             continue
         total_rows += 1
         ngrok_url = (row[1] if len(row) > 1 else "").strip() or None
+        # Chỉ nhận cột 2 khi là URL; file export có cột channel_id ở đây thì bỏ qua
+        if ngrok_url and not ngrok_url.lower().startswith(("http://", "https://")):
+            ngrok_url = None
 
         if not url or ("youtube.com" not in url.lower() and "youtu.be" not in url.lower()):
             invalid_rows.append(line_no)
@@ -2022,6 +2025,51 @@ async def import_youtube_channels_csv(
             f"{duplicate_in_file} dòng trùng trong file, {len(invalid_rows)} dòng không hợp lệ."
         ),
     }
+
+
+@app.get(
+    "/api/youtube-channels/export",
+    dependencies=[Depends(require_login_api)],
+)
+async def export_youtube_channels_csv(
+    scope: str = "all",
+    ids: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Export CSV kênh YouTube gồm 2 cột: link_kenh, channel_id.
+    - scope=all: toàn bộ kênh trong hệ thống.
+    - scope=selected&ids=1,2,3: chỉ các kênh có id được chọn.
+    """
+    if scope not in ("all", "selected"):
+        raise HTTPException(status_code=400, detail="scope phải là 'all' hoặc 'selected'")
+
+    stmt = select(YoutubeChannel).order_by(YoutubeChannel.id.asc())
+    if scope == "selected":
+        try:
+            selected_ids = [int(x) for x in (ids or "").split(",") if x.strip()]
+        except ValueError:
+            raise HTTPException(status_code=400, detail="ids không hợp lệ")
+        if not selected_ids:
+            raise HTTPException(status_code=400, detail="Chưa chọn kênh nào để export")
+        stmt = stmt.where(YoutubeChannel.id.in_(selected_ids))
+
+    result = await db.execute(stmt)
+    channels = result.scalars().all()
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["link_kenh", "channel_id"])
+    for channel in channels:
+        writer.writerow([channel.url, channel.channel_id or ""])
+
+    # utf-8-sig (BOM) để Excel hiển thị đúng tiếng Việt
+    filename = f"youtube_channels_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
+    return Response(
+        content=buffer.getvalue().encode("utf-8-sig"),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.post("/api/youtube-channels/{channel_id}/delete")
