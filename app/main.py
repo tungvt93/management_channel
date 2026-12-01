@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -401,34 +402,77 @@ def _register_tiktok_channels_daily_job() -> None:
     )
 
 
-async def _run_youtube_pubsub_renew_job() -> None:
-    """Renew tất cả YouTube PubSubHubbub subscriptions (chạy hàng ngày vào 0h)."""
+def _env_int(name: str, default: int, lo: int, hi: int) -> int:
+    try:
+        v = int(os.getenv(name, str(default)).strip())
+    except ValueError:
+        v = default
+    return max(lo, min(hi, v))
+
+
+# Lease PubSub = 5 ngày (432000s, xem subscribe_youtube_pubsub).
+# Chia kênh thành N nhóm theo `id % N`, mỗi giờ renew 1 nhóm
+# => mỗi kênh được renew 1 lần / N giờ. N tối đa 96 (4 ngày) để còn dư >= 1 ngày trước khi hết lease.
+_YOUTUBE_PUBSUB_RENEW_BUCKETS = _env_int("YOUTUBE_PUBSUB_RENEW_BUCKETS", 48, 1, 96)
+# Số request gửi song song tới hub trong 1 lượt.
+_YOUTUBE_PUBSUB_RENEW_CONCURRENCY = _env_int("YOUTUBE_PUBSUB_RENEW_CONCURRENCY", 5, 1, 50)
+
+
+def _current_youtube_renew_bucket() -> int:
+    hours_since_epoch = int(datetime.now(timezone.utc).timestamp() // 3600)
+    return hours_since_epoch % _YOUTUBE_PUBSUB_RENEW_BUCKETS
+
+
+async def _renew_youtube_pubsub_channels(channel_ids: List[str], callback_base: str) -> int:
+    sem = asyncio.Semaphore(_YOUTUBE_PUBSUB_RENEW_CONCURRENCY)
+
+    async def _one(cid: str) -> bool:
+        async with sem:
+            try:
+                return await subscribe_youtube_pubsub(cid, callback_base, mode="subscribe")
+            except Exception:
+                logger.exception("YouTube PubSubHubbub renew failed for channel_id=%s", cid)
+                return False
+
+    results = await asyncio.gather(*(_one(cid) for cid in channel_ids))
+    return sum(1 for r in results if r)
+
+
+async def _run_youtube_pubsub_renew_job(bucket: Optional[int] = None) -> None:
+    """Renew YouTube PubSubHubbub subscriptions cho 1 nhóm kênh (chạy mỗi giờ).
+
+    bucket=None -> nhóm của giờ hiện tại; bucket=-1 -> renew toàn bộ (dùng khi chạy tay).
+    """
     callback_base = os.getenv("CALLBACK_BASE_URL", "").strip()
     if not callback_base:
-        logger.warning("CALLBACK_BASE_URL not set; skipping YouTube PubSubHubbub daily renew")
+        logger.warning("CALLBACK_BASE_URL not set; skipping YouTube PubSubHubbub renew")
         return
+
+    buckets = _YOUTUBE_PUBSUB_RENEW_BUCKETS
+    if bucket is None:
+        bucket = _current_youtube_renew_bucket()
+
+    stmt = select(YoutubeChannel.channel_id).where(YoutubeChannel.channel_id.isnot(None))
+    if bucket >= 0 and buckets > 1:
+        stmt = stmt.where(YoutubeChannel.id % buckets == bucket)
 
     async with AsyncSessionLocal() as db:
-        res = await db.execute(
-            select(YoutubeChannel).where(YoutubeChannel.channel_id.isnot(None))
-        )
-        channels = res.scalars().all()
+        res = await db.execute(stmt)
+        channel_ids = [cid for cid in res.scalars().all() if cid]
 
-    if not channels:
-        logger.info("YouTube PubSubHubbub renew: không có channel nào để renew")
+    label = "all" if bucket < 0 else f"{bucket}/{buckets}"
+    if not channel_ids:
+        logger.info("YouTube PubSubHubbub renew [bucket %s]: không có channel nào", label)
         return
 
-    logger.info("YouTube PubSubHubbub renew: bắt đầu renew %d channel", len(channels))
-    success = 0
-    for ch in channels:
-        try:
-            ok = await subscribe_youtube_pubsub(ch.channel_id, callback_base, mode="subscribe")
-            if ok:
-                success += 1
-        except Exception:
-            logger.exception("YouTube PubSubHubbub renew failed for channel_id=%s", ch.channel_id)
-
-    logger.info("YouTube PubSubHubbub renew: %d/%d thành công", success, len(channels))
+    logger.info("YouTube PubSubHubbub renew [bucket %s]: bắt đầu renew %d channel", label, len(channel_ids))
+    started = datetime.now(timezone.utc)
+    success = await _renew_youtube_pubsub_channels(channel_ids, callback_base)
+    elapsed = (datetime.now(timezone.utc) - started).total_seconds()
+    logger.info(
+        "YouTube PubSubHubbub renew [bucket %s]: %d/%d thành công (%.1fs)",
+        label, success, len(channel_ids), elapsed,
+    )
 
 
 def _register_youtube_pubsub_renew_job() -> None:
@@ -436,16 +480,20 @@ def _register_youtube_pubsub_renew_job() -> None:
     if old_job is not None:
         _sync_scheduler.remove_job(_YOUTUBE_PUBSUB_RENEW_JOB_ID)
 
+    # Chạy phút 15 mỗi giờ để tránh trùng job TikTok lúc 0h00.
     _sync_scheduler.add_job(
         _run_youtube_pubsub_renew_job,
-        trigger=CronTrigger(hour=0, minute=0, timezone=_HCM_TZ),
+        trigger=CronTrigger(minute=15, timezone=_HCM_TZ),
         id=_YOUTUBE_PUBSUB_RENEW_JOB_ID,
         replace_existing=True,
         max_instances=1,
         coalesce=True,
-        misfire_grace_time=300,
+        misfire_grace_time=600,
     )
-    logger.info("YouTube PubSubHubbub renew job registered: Hàng ngày vào 0h (HCM)")
+    logger.info(
+        "YouTube PubSubHubbub renew job registered: mỗi giờ (phút 15), %d nhóm -> mỗi kênh renew 1 lần/%dh, concurrency=%d",
+        _YOUTUBE_PUBSUB_RENEW_BUCKETS, _YOUTUBE_PUBSUB_RENEW_BUCKETS, _YOUTUBE_PUBSUB_RENEW_CONCURRENCY,
+    )
 
 
 async def refresh_tiktok_profile_followers_task(profile_id: int, profile_url: str) -> None:
